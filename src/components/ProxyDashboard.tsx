@@ -95,7 +95,7 @@ export function ProxyDashboard() {
   });
 
   // Fetch proxy enabled state for each account
-  const { data: proxyData } = useQuery<ProxyAccountsResponse>({
+  const { data: proxyData, isLoading: isProxyLoading } = useQuery<ProxyAccountsResponse>({
     queryKey: ['claude-proxy-accounts'],
     queryFn: async () => {
       const res = await fetch('/api/claude-proxy/accounts');
@@ -235,6 +235,37 @@ export function ProxyDashboard() {
     if (!account) return;
     setTogglingProxyId(accountId);
     proxyToggleMutation.mutate({ email: account.email, enabled });
+  };
+
+  const [syncingProxyId, setSyncingProxyId] = useState<string | null>(null);
+  const proxySyncMutation = useMutation({
+    mutationFn: async ({ email }: { accountId: string; email: string }) => {
+      const res = await fetch('/api/claude-proxy/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      if (!res.ok) {
+        const d = await res.json() as { error?: string; detail?: string };
+        throw new Error(d.error ?? 'Sync failed');
+      }
+      return res.json();
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['claude-proxy-accounts'] });
+      setSyncingProxyId(null);
+    },
+    onError: (err) => {
+      alert(`Sync failed: ${err.message}`);
+      setSyncingProxyId(null);
+    },
+  });
+
+  const handleSyncProxy = (accountId: string) => {
+    const account = data?.accounts.find((a) => a.id === accountId);
+    if (!account) return;
+    setSyncingProxyId(accountId);
+    proxySyncMutation.mutate({ accountId: account.id, email: account.email });
   };
 
   const allAccounts = useMemo(() => data?.accounts ?? [], [data?.accounts]);
@@ -424,6 +455,10 @@ export function ProxyDashboard() {
               proxyEnabled={proxyEnabledMap.get(account.email)}
               onToggleProxy={handleToggleProxy}
               isTogglingProxy={togglingProxyId === account.id}
+              proxyExists={proxyData ? proxyEnabledMap.has(account.email) : false}
+              isProxyLoading={isProxyLoading}
+              onSyncProxy={handleSyncProxy}
+              isSyncingProxy={syncingProxyId === account.id}
             />
           ))}
         </div>

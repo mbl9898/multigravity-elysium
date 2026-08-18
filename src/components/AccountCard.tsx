@@ -161,6 +161,10 @@ interface AccountCardProps {
   proxyEnabled?: boolean;
   onToggleProxy?: (id: string, enabled: boolean) => void;
   isTogglingProxy?: boolean;
+  proxyExists?: boolean;
+  isProxyLoading?: boolean;
+  onSyncProxy?: (id: string) => void;
+  isSyncingProxy?: boolean;
 }
 
 function timeAgo(isoString: string | null, now: number): string {
@@ -175,7 +179,7 @@ function timeAgo(isoString: string | null, now: number): string {
 
 const getNow = () => Date.now();
 
-export function AccountCard({ account, onRefresh, onDelete, isRefreshing, onActivateV2, isV2Active, isV2Switching, v2Error, onPing, isPinging, proxyEnabled, onToggleProxy, isTogglingProxy }: AccountCardProps) {
+export function AccountCard({ account, onRefresh, onDelete, isRefreshing, onActivateV2, isV2Active, isV2Switching, v2Error, onPing, isPinging, proxyEnabled, onToggleProxy, isTogglingProxy, proxyExists, isProxyLoading, onSyncProxy, isSyncingProxy }: AccountCardProps) {
   const [now, setNow] = useState(getNow);
 
   useEffect(() => {
@@ -233,24 +237,56 @@ export function AccountCard({ account, onRefresh, onDelete, isRefreshing, onActi
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Proxy enabled/disabled toggle — only shown on the claude-proxy page */}
           {onToggleProxy !== undefined && (
-            <button
-              id={`proxy-toggle-btn-${account.id}`}
-              onClick={() => onToggleProxy(account.id, !proxyEnabled)}
-              disabled={isTogglingProxy}
-              title={proxyEnabled ? 'Disable in Claude Proxy' : 'Enable in Claude Proxy'}
-              aria-label={proxyEnabled ? 'Disable in Claude Proxy' : 'Enable in Claude Proxy'}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 transition-colors duration-200
-                disabled:opacity-40 disabled:cursor-not-allowed
-                ${proxyEnabled
-                  ? 'bg-emerald-500 border-emerald-500'
-                  : 'bg-slate-600 border-slate-600'
-                }`}
-            >
-              <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-200
-                  ${proxyEnabled ? 'translate-x-4' : 'translate-x-0.5'}`}
-              />
-            </button>
+            <div className="w-9 h-7 flex items-center justify-center shrink-0">
+              {isProxyLoading ? (
+                /* 1. Loading Skeleton */
+                <div
+                  className="h-5 w-9 rounded-full bg-slate-700/40 animate-pulse"
+                  title="Loading proxy status..."
+                />
+              ) : proxyExists ? (
+                /* 2. Synced Toggle Switch */
+                <button
+                  id={`proxy-toggle-btn-${account.id}`}
+                  onClick={() => onToggleProxy(account.id, !proxyEnabled)}
+                  disabled={isTogglingProxy}
+                  title={proxyEnabled ? 'Disable in Claude Proxy' : 'Enable in Claude Proxy'}
+                  aria-label={proxyEnabled ? 'Disable in Claude Proxy' : 'Enable in Claude Proxy'}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 transition-colors duration-200
+                    disabled:opacity-40 disabled:cursor-not-allowed
+                    ${proxyEnabled
+                      ? 'bg-emerald-500 border-emerald-500'
+                      : 'bg-slate-600 border-slate-600'
+                    }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-200
+                      ${proxyEnabled ? 'translate-x-4' : 'translate-x-0.5'}`}
+                  />
+                </button>
+              ) : (
+                /* 3. Unsynced Sync Button */
+                <button
+                  id={`proxy-sync-btn-${account.id}`}
+                  onClick={() => onSyncProxy?.(account.id)}
+                  disabled={isSyncingProxy}
+                  title="Sync account to Claude Proxy"
+                  aria-label="Sync account to Claude Proxy"
+                  className="p-1.5 rounded-lg text-amber-500 hover:text-amber-400 hover:bg-amber-900/20 border border-amber-800/30 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    className={`h-4 w-4 ${isSyncingProxy ? 'animate-spin' : ''}`}
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+                  </svg>
+                </button>
+              )}
+            </div>
           )}
           <button
             id={`refresh-btn-${account.id}`}
