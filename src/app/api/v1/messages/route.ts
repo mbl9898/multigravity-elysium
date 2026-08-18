@@ -18,6 +18,7 @@ import {
   buildGeminiPayload,
   parseGoogleSSELine,
   extractTextFromSSE,
+  resolvePaseoAlias,
 } from '@/lib/cloudcode/client';
 import { collapseAnthropicMessages } from '@/lib/cloudcode/collapse';
 import {
@@ -59,6 +60,7 @@ async function openUpstream(
     const { accountId, email, accessToken, projectId } = await selectAndLockAccount(pool);
     const headers = buildRequestHeaders(accessToken);
     const payloadStr = buildPayloadFn(projectId);
+    let endpointFailed = false;
 
     for (const baseUrl of CLOUDCODE_ENDPOINTS) {
       try {
@@ -67,16 +69,21 @@ async function openUpstream(
           { method: 'POST', headers, body: payloadStr },
         );
 
+        // Auth/rate-limit errors → mark account exhausted, try next account
         if (upstream.status === 429 || upstream.status === 403) {
           releaseAccount(accountId);
           await markExhausted(accountId, pool);
+          endpointFailed = true;
           attempt++;
           break;
         }
 
+        // Server errors (503, 502, 500…) → try the next endpoint first;
+        // if all endpoints fail for this account, move on to the next account.
         if (!upstream.ok) {
-          releaseAccount(accountId);
-          throw new Error(`HTTP ${upstream.status} from ${baseUrl}`);
+          console.warn(`[openUpstream] HTTP ${upstream.status} from ${baseUrl}, trying next endpoint…`);
+          endpointFailed = true;
+          continue;
         }
 
         return { response: upstream, accountId, email };
@@ -84,11 +91,16 @@ async function openUpstream(
         if (err instanceof AccountPoolExhaustedError || err instanceof LockedAccountUnavailableError) {
           throw err;
         }
-        if (CLOUDCODE_ENDPOINTS.indexOf(baseUrl as typeof CLOUDCODE_ENDPOINTS[number]) === CLOUDCODE_ENDPOINTS.length - 1) {
-          releaseAccount(accountId);
-          throw err;
-        }
+        // Network error on this endpoint — try the next one
+        console.warn(`[openUpstream] Network error on ${baseUrl}:`, err);
+        endpointFailed = true;
       }
+    }
+
+    // All endpoints failed for this account — release and retry with another
+    if (endpointFailed) {
+      try { releaseAccount(accountId); } catch { /* already released */ }
+      attempt++;
     }
   }
   throw new AccountPoolExhaustedError(pool, 'retry_exhausted');
@@ -104,7 +116,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     return errorResponse('Invalid JSON body', 400, 'invalid_request_error');
   }
 
-  const { model, messages, system, max_tokens = 8192, temperature, stream = false } = body;
+  const { model: rawModel, messages, system, max_tokens = 8192, temperature, stream = false } = body;
+
+  // Resolve Paseo alias (e.g. claude-3-7-sonnet-20250219 → gemini-3.6-flash-high)
+  const model = resolvePaseoAlias(rawModel);
 
   if (!model || !messages?.length) {
     return errorResponse('model and messages are required', 400, 'invalid_request_error');
@@ -132,7 +147,7 @@ export async function POST(req: NextRequest): Promise<Response> {
             systemPrompt: systemPrompt || undefined,
             projectId,
           })
-        : buildGeminiPayload(model, collapsed, { maxOutputTokens: max_tokens, temperature, projectId })
+        : buildGeminiPayload(model, collapsed, { maxOutputTokens: max_tokens, temperature, projectId, systemPrompt: systemPrompt || undefined })
     );
 
   let maxRetries = 5;
@@ -158,7 +173,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         type: 'message',
         role: 'assistant',
         content: [{ type: 'text', text }],
-        model,
+        model: rawModel,  // echo back the client's original model ID
         stop_reason: 'end_turn',
         stop_sequence: null,
         usage: { input_tokens: 0, output_tokens: 0 },
@@ -198,9 +213,29 @@ export async function POST(req: NextRequest): Promise<Response> {
       const decoder = new TextDecoder();
       let buffer = '';
       let outputTokens = 0;
+      let contentStarted = false;
 
       const sse = (event: string, data: unknown) =>
         controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+
+      // Lazily emit content_block_start on first actual text delta so we never
+      // open a content block that ends up empty (Claude Code rejects those).
+      const emitDelta = (text: string) => {
+        if (!contentStarted) {
+          contentStarted = true;
+          sse('content_block_start', {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'text', text: '' },
+          });
+        }
+        outputTokens += Math.ceil(text.length / 4);
+        sse('content_block_delta', {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text },
+        });
+      };
 
       try {
         // message_start
@@ -211,18 +246,11 @@ export async function POST(req: NextRequest): Promise<Response> {
             type: 'message',
             role: 'assistant',
             content: [],
-            model,
+            model: rawModel,  // echo back the client's original model ID
             stop_reason: null,
             stop_sequence: null,
             usage: { input_tokens: 0, output_tokens: 0 },
           },
-        });
-
-        // content_block_start
-        sse('content_block_start', {
-          type: 'content_block_start',
-          index: 0,
-          content_block: { type: 'text', text: '' },
         });
 
         // ping
@@ -239,26 +267,20 @@ export async function POST(req: NextRequest): Promise<Response> {
           for (const line of lines) {
             const delta = parseGoogleSSELine(line);
             if (delta === null) continue;
-            outputTokens += Math.ceil(delta.length / 4); // rough estimate
-            sse('content_block_delta', {
-              type: 'content_block_delta',
-              index: 0,
-              delta: { type: 'text_delta', text: delta },
-            });
+            emitDelta(delta);
           }
         }
 
         // Flush remaining buffer
         if (buffer) {
           const delta = parseGoogleSSELine(buffer);
-          if (delta) {
-            outputTokens += Math.ceil(delta.length / 4);
-            sse('content_block_delta', {
-              type: 'content_block_delta',
-              index: 0,
-              delta: { type: 'text_delta', text: delta },
-            });
-          }
+          if (delta) emitDelta(delta);
+        }
+
+        // If the backend returned zero text (e.g. warmup with max_tokens=1),
+        // inject a single space so Claude Code never sees an empty content block.
+        if (!contentStarted) {
+          emitDelta(' ');
         }
 
         sse('content_block_stop', { type: 'content_block_stop', index: 0 });

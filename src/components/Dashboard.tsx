@@ -3,7 +3,7 @@
 // Uses TanStack Query for automatic background polling.
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { AccountCard } from './AccountCard';
 import { RoutingStrategyDrawer } from './RoutingStrategyDrawer';
@@ -22,7 +22,6 @@ interface V2StatusResponse {
 
 import {
   SortMode,
-  SORT_STORAGE_KEY,
   getResetRemainingMs,
   isPoolExhausted,
   getPoolRecoveryTimeMs,
@@ -147,6 +146,24 @@ export function Dashboard() {
     onError: () => { setV2SwitchingId(null); },
   });
 
+  const [isRefreshingAll, setIsRefreshingAll] = useState(false);
+  const sortedAccountsRef = useRef<Account[]>([]);
+
+  const handleRefreshAll = async () => {
+    const sorted = sortedAccountsRef.current;
+    if (sorted.length === 0 || isRefreshingAll) return;
+    setIsRefreshingAll(true);
+    // Chunk into rows of 4 (matches the 2xl grid columns) and fire each row in parallel
+    for (let i = 0; i < sorted.length; i += 4) {
+      const row = sorted.slice(i, i + 4);
+      await Promise.allSettled(
+        row.map((account) => fetch(`/api/quota/${account.id}`, { method: 'POST' })),
+      );
+    }
+    await queryClient.invalidateQueries({ queryKey: ['accounts'] });
+    setIsRefreshingAll(false);
+  };
+
   const [pingingId, setPingingId] = useState<string | null>(null);
   const pingMutation = useMutation({
     mutationFn: async (accountId: string) => {
@@ -162,13 +179,34 @@ export function Dashboard() {
     onError: () => { setPingingId(null); },
   });
 
+  const allAccounts = useMemo(() => data?.accounts ?? [], [data?.accounts]);
+
+  const filteredAccounts = useMemo(() => {
+    const search = searchTerm.trim().toLowerCase();
+    if (!search) return allAccounts;
+    return allAccounts.filter(
+      (account) =>
+        account.email.toLowerCase().includes(search) ||
+        (account.nickname && account.nickname.toLowerCase().includes(search))
+    );
+  }, [allAccounts, searchTerm]);
+
+  const sortedAccounts = useMemo(
+    () => sortAccounts(filteredAccounts, sortMode, now),
+    [filteredAccounts, sortMode, now]
+  );
+
+  useEffect(() => {
+    sortedAccountsRef.current = sortedAccounts;
+  }, [sortedAccounts]);
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-20">
         <div className="flex items-center gap-3 text-slate-500">
           <svg className="h-5 w-5 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
           <span>Loading accounts…</span>
         </div>
@@ -183,8 +221,6 @@ export function Dashboard() {
       </div>
     );
   }
-
-  const allAccounts = data?.accounts ?? [];
 
   if (allAccounts.length === 0) {
     return (
@@ -211,19 +247,6 @@ export function Dashboard() {
       </div>
     );
   }
-
-  // Filter accounts
-  const filteredAccounts = allAccounts.filter((account) => {
-    const search = searchTerm.trim().toLowerCase();
-    if (!search) return true;
-    return (
-      account.email.toLowerCase().includes(search) ||
-      (account.nickname && account.nickname.toLowerCase().includes(search))
-    );
-  });
-
-  // Sort accounts using shared sorting logic
-  const sortedAccounts = sortAccounts(filteredAccounts, sortMode, now);
 
   const drawerAccounts = sortByEmail(allAccounts);
 
@@ -259,39 +282,59 @@ export function Dashboard() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-            <label htmlFor="dashboard-sort" className="text-xs font-medium text-slate-400 select-none flex items-center gap-1.5 shrink-0">
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3 4h13M3 8h9m-9 4h6m4 0l4-4m0 0l4 4m-4-4v12" />
+          <label htmlFor="dashboard-sort" className="text-xs font-medium text-slate-400 select-none flex items-center gap-1.5 shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M3 4h13M3 8h9m-9 4h6m4 0l4-4m0 0l4 4m-4-4v12" />
+            </svg>
+            Sort by
+          </label>
+          <div className="relative">
+            <select
+              id="dashboard-sort"
+              value={sortMode}
+              onChange={(e) => handleSortChange(e.target.value as SortMode)}
+              className="appearance-none bg-slate-950/40 hover:bg-slate-950/60 border border-slate-800/80 rounded-xl pl-3 pr-8 py-2 text-xs text-slate-300 font-medium focus:outline-none focus:border-indigo-500/80 focus:ring-1 focus:ring-indigo-500/50 transition-all cursor-pointer"
+            >
+              <option value="email">Alphabetical (A-Z)</option>
+              <option value="gemini-weekly-reset">Gemini Weekly Reset (Soonest)</option>
+              <option value="anthropic-weekly-reset">Anthropic Weekly Reset (Soonest)</option>
+              <option value="gemini-5h-reset">Gemini 5h Reset (Soonest)</option>
+              <option value="anthropic-5h-reset">Anthropic 5h Reset (Soonest)</option>
+            </select>
+            <div className="absolute inset-y-0 right-0 pr-2.5 flex items-center pointer-events-none text-slate-500">
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
               </svg>
-              Sort by
-            </label>
-            <div className="relative">
-              <select
-                id="dashboard-sort"
-                value={sortMode}
-                onChange={(e) => handleSortChange(e.target.value as SortMode)}
-                className="appearance-none bg-slate-950/40 hover:bg-slate-950/60 border border-slate-800/80 rounded-xl pl-3 pr-8 py-2 text-xs text-slate-300 font-medium focus:outline-none focus:border-indigo-500/80 focus:ring-1 focus:ring-indigo-500/50 transition-all cursor-pointer"
-              >
-                <option value="email">Alphabetical (A-Z)</option>
-                <option value="gemini-weekly-reset">Gemini Weekly Reset (Soonest)</option>
-                <option value="anthropic-weekly-reset">Anthropic Weekly Reset (Soonest)</option>
-                <option value="gemini-5h-reset">Gemini 5h Reset (Soonest)</option>
-                <option value="anthropic-5h-reset">Anthropic 5h Reset (Soonest)</option>
-              </select>
-              <div className="absolute inset-y-0 right-0 pr-2.5 flex items-center pointer-events-none text-slate-500">
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                </svg>
-              </div>
             </div>
-
-            {/* Routing strategy button + drawer — rendered at root to avoid backdrop-filter stacking context */}
-            <RoutingStrategyDrawer accounts={drawerAccounts} />
-
-            {/* Export / Import button + drawer — rendered at root to avoid backdrop-filter stacking context */}
-            <ExportImportDrawer />
           </div>
+
+          {/* Routing strategy button + drawer — rendered at root to avoid backdrop-filter stacking context */}
+          <RoutingStrategyDrawer accounts={drawerAccounts} />
+
+          {/* Export / Import button + drawer — rendered at root to avoid backdrop-filter stacking context */}
+          <ExportImportDrawer />
+
+          {/* Refresh all */}
+          <button
+            onClick={() => { void handleRefreshAll(); }}
+            disabled={isRefreshingAll || isLoading}
+            title="Refresh quota for all accounts"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800/60 hover:bg-slate-700/60 border border-slate-700/60 hover:border-slate-600/60 text-slate-300 hover:text-slate-100 text-xs font-medium px-3 py-2 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className={`h-3.5 w-3.5 ${isRefreshingAll ? 'animate-spin' : ''}`}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            {isRefreshingAll ? 'Refreshing…' : 'Refresh All'}
+          </button>
         </div>
+      </div>
 
       {sortedAccounts.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-center space-y-4 bg-slate-900/10 border border-slate-800/40 rounded-2xl">

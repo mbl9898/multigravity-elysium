@@ -157,6 +157,10 @@ interface AccountCardProps {
   v2Error: string | null;
   onPing: (id: string) => void;
   isPinging: boolean;
+  // Optional proxy toggle — only rendered on the claude-proxy page
+  proxyEnabled?: boolean;
+  onToggleProxy?: (id: string, enabled: boolean) => void;
+  isTogglingProxy?: boolean;
 }
 
 function timeAgo(isoString: string | null, now: number): string {
@@ -171,7 +175,7 @@ function timeAgo(isoString: string | null, now: number): string {
 
 const getNow = () => Date.now();
 
-export function AccountCard({ account, onRefresh, onDelete, isRefreshing, onActivateV2, isV2Active, isV2Switching, v2Error, onPing, isPinging }: AccountCardProps) {
+export function AccountCard({ account, onRefresh, onDelete, isRefreshing, onActivateV2, isV2Active, isV2Switching, v2Error, onPing, isPinging, proxyEnabled, onToggleProxy, isTogglingProxy }: AccountCardProps) {
   const [now, setNow] = useState(getNow);
 
   useEffect(() => {
@@ -227,6 +231,27 @@ export function AccountCard({ account, onRefresh, onDelete, isRefreshing, onActi
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Proxy enabled/disabled toggle — only shown on the claude-proxy page */}
+          {onToggleProxy !== undefined && (
+            <button
+              id={`proxy-toggle-btn-${account.id}`}
+              onClick={() => onToggleProxy(account.id, !proxyEnabled)}
+              disabled={isTogglingProxy}
+              title={proxyEnabled ? 'Disable in Claude Proxy' : 'Enable in Claude Proxy'}
+              aria-label={proxyEnabled ? 'Disable in Claude Proxy' : 'Enable in Claude Proxy'}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 transition-colors duration-200
+                disabled:opacity-40 disabled:cursor-not-allowed
+                ${proxyEnabled
+                  ? 'bg-emerald-500 border-emerald-500'
+                  : 'bg-slate-600 border-slate-600'
+                }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-200
+                  ${proxyEnabled ? 'translate-x-4' : 'translate-x-0.5'}`}
+              />
+            </button>
+          )}
           <button
             id={`refresh-btn-${account.id}`}
             onClick={() => onRefresh(account.id)}

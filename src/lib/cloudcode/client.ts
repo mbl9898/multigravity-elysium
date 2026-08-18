@@ -18,6 +18,7 @@ export const CLOUDCODE_ENDPOINTS = [
 ] as const;
 
 export const MODEL_POOL_MAP: Record<string, 'gemini' | 'anthropic'> = {
+  // ── Native Elysium model IDs ────────────────────────────────────────────────
   'gemini-2.5-flash-lite':       'gemini',
   'gemini-2.5-flash':            'gemini',
   'gemini-2.5-pro':              'gemini',
@@ -28,6 +29,8 @@ export const MODEL_POOL_MAP: Record<string, 'gemini' | 'anthropic'> = {
   'gemini-3.5-flash-high':       'gemini',
   'gemini-3.5-flash-low':        'gemini',
   'gemini-3.6-flash-high':       'gemini',
+  'gemini-3.6-flash-medium':     'gemini',
+  'gemini-3.6-flash-low':        'gemini',
   'gemini-3.1-pro-low':          'gemini',
   'gemini-3.1-pro-high':         'gemini',
   'claude-sonnet-4-6':           'anthropic',
@@ -35,7 +38,58 @@ export const MODEL_POOL_MAP: Record<string, 'gemini' | 'anthropic'> = {
   'claude-opus-4-6':             'anthropic',
   'claude-opus-4-6-thinking':    'anthropic',
   'gpt-oss-120b-medium':         'anthropic',
+  // ── Paseo alias IDs (date-stamped Anthropic IDs Paseo accepts natively) ─────
+  // These are resolved via PASEO_ALIAS_MAP before pool selection, so the pool
+  // here reflects the actual backend that will handle the request.
+  'claude-3-5-haiku-20241022':   'gemini',   // → gemini-3.5-flash-low
+  'claude-3-haiku-20240307':     'gemini',   // → gemini-3.5-flash-medium
+  'claude-3-5-sonnet-20241022':  'gemini',   // → gemini-3.5-flash-high
+  'claude-3-5-sonnet-latest':    'gemini',   // → gemini-3.5-flash-high
+  'claude-3-7-sonnet-20250219':  'gemini',   // → gemini-3.6-flash-high
+  'claude-3-7-sonnet-latest':    'gemini',   // → gemini-3.6-flash-high
+  'claude-3-opus-20240229':      'gemini',   // → gemini-3.1-pro-high
+  'claude-3-opus-latest':        'gemini',   // → gemini-3.1-pro-high
 };
+
+/**
+ * Maps Paseo-facing model IDs (standard date-stamped Anthropic IDs that Paseo
+ * accepts without validation errors) to actual Elysium internal model IDs.
+ * Apply this BEFORE pool selection and payload building.
+ */
+export const PASEO_ALIAS_MAP: Record<string, string> = {
+  // ── Claude 3.x (still used by older Claude Code / Paseo) ─────────────────────
+  'claude-3-5-haiku-20241022':  'gemini-3.5-flash-low',
+  'claude-3-haiku-20240307':    'gemini-3.5-flash-medium',
+  'claude-3-5-sonnet-20241022': 'gemini-3.5-flash-high',
+  'claude-3-5-sonnet-latest':   'gemini-3.5-flash-high',
+  'claude-3-7-sonnet-20250219': 'gemini-3.6-flash-high',
+  'claude-3-7-sonnet-latest':   'gemini-3.6-flash-high',
+  'claude-3-opus-20240229':     'gemini-3.1-pro-high',
+  'claude-3-opus-latest':       'gemini-3.1-pro-high',
+  // ── Claude 4.x (Claude Code 2.1.x default models) ────────────────────────────
+  'claude-sonnet-4-5':          'gemini-3.5-flash-high',
+  'claude-sonnet-4-5-20250514': 'gemini-3.5-flash-high',
+  'claude-sonnet-4-5-20250904': 'gemini-3.5-flash-high',
+  'claude-haiku-4-5':           'gemini-3.5-flash-low',
+  'claude-haiku-4-5-20250514':  'gemini-3.5-flash-low',
+  'claude-opus-4-5':            'gemini-3.1-pro-high',
+  'claude-opus-4-5-20250514':   'gemini-3.1-pro-high',
+  'claude-sonnet-4-6':          'gemini-3.6-flash-high',
+  'claude-sonnet-4-6-20251030': 'gemini-3.6-flash-high',
+  'claude-opus-4-6':            'gemini-3.1-pro-high',
+  'claude-opus-4-6-20251030':   'gemini-3.1-pro-high',
+};
+
+/** Resolve a Paseo alias to its actual Elysium model ID.
+ * Falls back to gemini-3.5-flash-high for any unrecognised claude-* ID
+ * so Claude Code never gets a 400 Unknown Model error.
+ */
+export function resolvePaseoAlias(model: string): string {
+  if (PASEO_ALIAS_MAP[model]) return PASEO_ALIAS_MAP[model];
+  // Catch-all: any claude-* we haven't explicitly mapped → route to best Gemini pool
+  if (model.startsWith('claude-')) return 'gemini-3.5-flash-high';
+  return model;
+}
 
 export interface CloudCodeMessage {
   role: 'user' | 'assistant' | 'model';
@@ -73,7 +127,7 @@ export function buildRequestHeaders(accessToken: string): Record<string, string>
 export function buildGeminiPayload(
   modelId: string,
   messages: CloudCodeMessage[],
-  options?: { maxOutputTokens?: number; temperature?: number; projectId?: string | null }
+  options?: { maxOutputTokens?: number; temperature?: number; projectId?: string | null; systemPrompt?: string }
 ): object {
   const targetModel = normalizeModelId(modelId);
   return {
@@ -81,6 +135,11 @@ export function buildGeminiPayload(
     ...(options?.projectId ? { project: options.projectId } : {}),
     request: {
       model: targetModel,
+      // Inject system prompt via Gemini's systemInstruction so it is always
+      // respected regardless of message history length.
+      ...(options?.systemPrompt
+        ? { systemInstruction: { parts: [{ text: options.systemPrompt }] } }
+        : {}),
       contents: messages.map((m) => {
         const parts: Array<Record<string, unknown>> = [];
         // Images FIRST — model sees visual context before reading the text instruction
